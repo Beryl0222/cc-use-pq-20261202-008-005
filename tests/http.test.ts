@@ -1,0 +1,73 @@
+import assert from 'node:assert/strict';
+import test from 'node:test';
+import { once } from 'node:events';
+import type { AddressInfo } from 'node:net';
+import { exhibitServer } from '../src/http.js';
+import type { Repository } from '../src/repository.js';
+import { era,open,segment,source } from './support.js';
+
+test('API applies canonical writes, query validation, replay, and quality coordinates', async t=>{
+  const desk=open();
+  const server=exhibitServer(desk);
+  server.listen(0,'127.0.0.1');
+  await once(server,'listening');
+  t.after(async()=>{
+    const complete=once(server,'close');
+    server.close();
+    await complete;
+    desk.close();
+  });
+  const base='http://127.0.0.1:'+(server.address() as AddressInfo).port;
+  const get=(path:string)=>fetch(base+path);
+  const post=(path:string,payload:unknown)=>fetch(base+path,{
+    method:'POST',headers:{'content-type':'application/json'},body:JSON.stringify(payload),
+  });
+  const raw='📝1474年徐澄收藏古册。';
+  const doc=source('Parcel',raw,{anchor:era});
+  const health=await get('/health');
+  assert.equal(health.status,200);
+  const r=await health.json() as {engine:string};
+  assert.equal(r.engine,'exhibit-voice-index');
+  const registry=await get('/registry');
+  assert.equal(registry.status,200);
+  const catalog=await registry.json() as {digest:string};
+  assert.equal(catalog.digest,desk.registryDigest);
+  assert.equal((await get('/documents')).status,405);
+  assert.equal((await get('/documents/Parcel/0')).status,400);
+  assert.equal((await fetch(base+'/documents',{method:'POST',body:'{}'})).status,415);
+  assert.equal((await post('/documents',{...doc,parent:3})).status,400);
+  const tooBig=await post('/documents',{text:'x'.repeat(1_500_000)});
+  assert.equal(tooBig.status,413);
+  const writes=await Promise.all([post('/documents',doc),post('/documents',doc)]);
+  assert.deepEqual(writes.map(item=>item.status).sort(),[200,201]);
+  const unchanged=await post('/documents',{...doc,title:'修改正文'});
+  assert.equal(unchanged.status,409);
+  const read=await get('/documents/Parcel/1');
+  const payload=await read.json() as ReturnType<Repository['document']>;
+  assert.equal(payload.analysis.statements[0].subject?.person,'AncientXu');
+  assert.equal(payload.document.text,raw);
+  const manifest={id:'Published',documents:[{id:'Parcel',revision:1}]};
+  assert.equal((await post('/editions',manifest)).status,201);
+  assert.equal((await get('/editions/Published/replay?x=1')).status,400);
+  assert.equal((await get('/editions/Published/replay')).status,200);
+  assert.equal((await get('/editions/Published/timeline?person=AncientXu&verb=collect&from=1474&to=1474')).status,200);
+  assert.equal((await get('/editions/Published/timeline?person=AncientXu&verb=collect&from=1474&to=1474&to=1475')).status,400);
+  const human={documents:manifest.documents,marks:[{id:'Actual',document:'Parcel',revision:1,
+    trigger:segment(raw,'收藏'),verb:'collect',voice:'narration',position:'affirmed',person:'AncientXu',years:era}]};
+  const response=await post('/editions/Published/quality',human);
+  assert.equal(response.status,200);
+  const quality=await response.json() as ReturnType<Repository['quality']>;
+  assert.equal(quality.detection.recall.fraction,1);
+  assert.equal(quality.detection.allAttributes.fraction,1);
+  assert.deepEqual(quality.mismatches,[]);
+  const malformed={...human,marks:[{...human.marks[0],trigger:{start:1,end:2}}]};
+  assert.equal((await post('/editions/Published/quality',malformed)).status,400);
+  const found=await post('/editions/Published/search',{text:'古册',verb:'collect'});
+  const result=await found.json() as ReturnType<Repository['query']>;
+  assert.equal(result.total,1);
+  assert.equal(result.matches[0].row.basis,payload.evidence[0].basis);
+  const packet=await post('/editions/Published/packets',{bases:[result.matches[0].row.basis]});
+  const exported=await packet.json() as ReturnType<Repository['packets']>;
+  const verified=await post('/verify',exported.packets[0]);
+  assert.equal((await verified.json() as {valid:boolean}).valid,true);
+});
