@@ -45,6 +45,14 @@ const actions:Record<string,Action>={
     }},
   replay:{args:['edition'],description:'重放归属与检索证据，核对封存结果',
     run:(repo,[id])=>repo.replay(key(id,'edition'))},
+  link:{args:['id','revision'],description:'查看双语对应、语义检查与译审状态',
+    run:(repo,[id,revision])=>{
+      need(/^\d{1,5}$/.test(revision)&&Number(revision)>=1&&Number(revision)<=10000,
+        'invalid-revision','对应版本须为有效序号');
+      return repo.link(key(id,'link'),Number(revision));
+    }},
+  bilingual:{args:['edition'],description:'查看展册封存的双语对应、分歧与译审',
+    run:(repo,[id])=>repo.bilingual(key(id,'edition'))},
 };
 
 function help() {

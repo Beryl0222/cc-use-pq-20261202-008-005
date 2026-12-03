@@ -161,12 +161,18 @@ export function review(raw: unknown): Review {
 
 export function edition(raw: unknown): Edition {
   const data=object(raw,'edition');
-  fields(data,['id','documents','reviews'],'edition');
+  fields(data,['id','documents','reviews','links','translationReviews'],'edition');
   const documents=unique(list(data.documents,'documents',1,35,(raw,path)=>{
     const d=object(raw,path);
     fields(d,['id','revision'],path);
     return {id:key(d.id,path+'.id'),revision:integer(d.revision,path+'.revision',1,10000)};
   }),item=>item.id,'documents');
   const reviews=unique(list(data.reviews??[],'reviews',0,1200,key),id=>id,'reviews');
-  return {id:key(data.id,'edition.id'),documents,reviews};
+  const links=unique(list(data.links??[],'links',0,35,(raw,path)=>{
+    const d=object(raw,path);
+    fields(d,['id','revision'],path);
+    return {id:key(d.id,path+'.id'),revision:integer(d.revision,path+'.revision',1,10000)};
+  }),item=>item.id,'links');
+  const translationReviews=unique(list(data.translationReviews??[],'translationReviews',0,1200,key),id=>id,'translationReviews');
+  return {id:key(data.id,'edition.id'),documents,reviews,links,translationReviews};
 }

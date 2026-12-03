@@ -115,6 +115,39 @@ export interface Edition {
   id: string;
   documents: { id: string; revision: number }[];
   reviews: string[];
+  links: { id: string; revision: number }[];
+  translationReviews: string[];
+}
+
+export interface AlignmentGroup {
+  id: string;
+  source: Span[];
+  target: Span[];
+}
+
+export interface Appellation {
+  source: Span;
+  target: Span;
+}
+
+export interface Link {
+  id: string;
+  revision: number;
+  parent: number | null;
+  source: { document: string; revision: number };
+  target: { document: string; revision: number };
+  alignments: AlignmentGroup[];
+  appellations: Appellation[];
+  supplements: Span[];
+}
+
+export interface LinkReview {
+  id: string;
+  link: string;
+  group: string;
+  basis: string;
+  action: 'accept' | 'flag';
+  note: string;
 }
 
 export const voices: Voice[] = ['narration','documented','tradition','visitor','reenactment','unclear'];

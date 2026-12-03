@@ -32,6 +32,7 @@ export interface Evidence {
   resolution:'unreviewed'|'accepted'|'resolved'|'suppressed';
   person:string|null;
   review:string|null;
+  translationOf?:string;
 }
 
 export function formEvidence(doc:Document,result:Analysis,registryDigest:string,

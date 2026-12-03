@@ -3,7 +3,7 @@ import { spawn } from 'node:child_process';
 import { once } from 'node:events';
 import { createInterface } from 'node:readline';
 import type { Repository } from '../src/repository.js';
-import { material } from './support.js';
+import { era,material,source } from './support.js';
 
 const child=spawn(process.execPath,['dist/src/server.js'],{env:{...process.env,PORT:'0',EXHIBIT_DB:':memory:'},
   stdio:['ignore','pipe','inherit']});
@@ -47,7 +47,40 @@ try {
   const replay=await fetch(base+'/editions/East/replay');
   assert.equal(replay.status,200);
   assert.equal((await replay.json() as {evidenceDigest:string}).evidenceDigest,registered.evidenceDigest);
+  const zh=source('ZhDraft','据说徐澄并未修复木函。',{world:'narration',anchor:era});
+  const en=source('EnRendering','It is said that Xu did not repair the wooden case.',{anchor:era});
+  assert.equal((await post<{created:boolean}>('/documents',zh,201)).created,true);
+  assert.equal((await post<{created:boolean}>('/documents',en,201)).created,true);
+  const link={id:'Pair',revision:1,parent:null,
+    source:{document:'ZhDraft',revision:1},target:{document:'EnRendering',revision:1},
+    alignments:[{id:'whole',source:[{start:0,end:zh.text.length}],target:[{start:0,end:en.text.length}]}],
+    appellations:[],supplements:[]};
+  assert.equal((await post<{created:boolean}>('/links',link,201)).created,true);
+  const correspondence=await fetch(base+'/links/Pair/1');
+  assert.equal(correspondence.status,200);
+  const checked=await correspondence.json() as ReturnType<Repository['link']>;
+  const kept=checked.report.findings.filter(row=>row.status==='kept').map(row=>row.kind).sort();
+  assert.deepEqual(kept,['hearsay','negation']);
+  const basis=checked.report.groups[0].basis;
+  const review={id:'PairReview',link:'Pair',group:'whole',basis,action:'accept',note:'传闻与否定均在本句'};
+  assert.equal((await post<{created:boolean}>('/translation-reviews',review,201)).created,true);
+  const bilingualEdition={id:'EastBilingual',
+    documents:[{id:'ZhDraft',revision:1},{id:'EnRendering',revision:1}],
+    links:[{id:'Pair',revision:1}],translationReviews:['PairReview']};
+  assert.equal((await post<{created:boolean}>('/editions',bilingualEdition,201)).created,true);
+  const sealed=await fetch(base+'/editions/EastBilingual/bilingual');
+  assert.equal(sealed.status,200);
+  const bilingual=await sealed.json() as ReturnType<Repository['bilingual']>;
+  assert.equal(bilingual.links[0].reviews[0].id,'PairReview');
+  assert.equal(bilingual.links[0].report.source.document,'ZhDraft');
+  assert.equal(bilingual.links[0].report.target.document,'EnRendering');
+  const phrase=await post<ReturnType<Repository['linkSearch']>>('/links/Pair/1/search',{phrase:'did not'});
+  assert.equal(phrase.target.total,1);
+  assert.deepEqual(phrase.target.hits[0].groups,['whole']);
+  const grouped=await post<ReturnType<Repository['query']>>('/editions/EastBilingual/search',{});
+  assert.equal(grouped.lineageCount,1);
   console.log('原文归属、转载归组、独立反证和离线证据包已通过服务验收。');
+  console.log('双语对应、语义检查、译审封存与译稿归组已通过服务验收。');
 } finally {
   stdout.close();
   child.kill('SIGTERM');

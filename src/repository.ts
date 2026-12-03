@@ -2,10 +2,11 @@ import { account,bundle,materialOrder } from './bundle.js';
 import { quality,validateReference } from './quality.js';
 import { DatabaseSync } from 'node:sqlite';
 import { analyse } from './analysis.js';
+import { checkCorrespondence,parseLink,parseLinkReview,searchCorrespondence,validateLinkCoordinates } from './bilingual.js';
 import { document,edition,key,registry,review } from './input.js';
 import { conflicts,digest,formEvidence } from './evidence.js';
 import type { Evidence } from './evidence.js';
-import type { Analysis,Document,Edition,Registry,Review } from './model.js';
+import type { Analysis,Document,Edition,Link,LinkReview,Registry,Review } from './model.js';
 import { need } from './model.js';
 import { concordance,alignment } from './concordance.js';
 import { packet,readPacketKeys } from './packets.js';
@@ -19,6 +20,7 @@ interface ImportReceipt extends ReturnType<typeof account> {
   edition:string;
   inputDigest:string;
   evidenceDigest:string;
+  links:ReturnType<Repository['putLink']>[];
 }
 
 const schema=`
@@ -43,6 +45,19 @@ CREATE TABLE IF NOT EXISTS reviews (
   payload TEXT NOT NULL,
   fingerprint TEXT NOT NULL,
   FOREIGN KEY(document,revision) REFERENCES revisions(document,revision)
+) STRICT;
+CREATE TABLE IF NOT EXISTS links (
+  id TEXT NOT NULL,
+  revision INTEGER NOT NULL,
+  payload TEXT NOT NULL,
+  fingerprint TEXT NOT NULL,
+  PRIMARY KEY(id,revision)
+) STRICT;
+CREATE TABLE IF NOT EXISTS link_reviews (
+  id TEXT PRIMARY KEY,
+  link TEXT NOT NULL,
+  payload TEXT NOT NULL,
+  fingerprint TEXT NOT NULL
 ) STRICT;
 CREATE TABLE IF NOT EXISTS imports (
   id TEXT PRIMARY KEY,
@@ -74,6 +89,20 @@ interface ReviewRow {
   id:string;
   document:string;
   revision:number;
+  payload:string;
+  fingerprint:string;
+}
+
+interface LinkRow {
+  id:string;
+  revision:number;
+  payload:string;
+  fingerprint:string;
+}
+
+interface LinkReviewRow {
+  id:string;
+  link:string;
   payload:string;
   fingerprint:string;
 }
@@ -238,6 +267,118 @@ export class Repository {
     });
   }
 
+  private linkRow(id:string,revision:number) {
+    return this.db.prepare('SELECT * FROM links WHERE id=? AND revision=?').get(id,revision) as unknown as LinkRow|undefined;
+  }
+
+  private decodeLink(row:LinkRow) {
+    const link=stored<Link>(row.payload,row.fingerprint,'双语对应');
+    need(link.id===row.id&&link.revision===row.revision,'integrity-error','双语对应档案编号不一致',500);
+    return link;
+  }
+
+  private loadLink(id:string,revision:number) {
+    const row=this.linkRow(id,revision);
+    need(row,'missing-link','没有这个双语对应版本',404);
+    return {link:this.decodeLink(row),fingerprint:row.fingerprint};
+  }
+
+  putLink(raw:unknown) {
+    const link=parseLink(raw);
+    const fingerprint=digest(link);
+    return this.transact(()=>{
+      const current=this.linkRow(link.id,link.revision);
+      if(current) {
+        this.decodeLink(current);
+        need(current.fingerprint===fingerprint,'link-conflict','相同对应版本已有不同内容',409);
+        return {id:link.id,revision:link.revision,fingerprint,created:false};
+      }
+      if(link.parent!==null) {
+        const earlier=this.linkRow(link.id,link.parent);
+        need(earlier,'missing-parent','先保存紧邻的上一版对应',409);
+        this.decodeLink(earlier);
+      }
+      const source=this.material(link.source.document,link.source.revision);
+      const target=this.material(link.target.document,link.target.revision);
+      validateLinkCoordinates(link,source.doc.text,target.doc.text);
+      this.db.prepare('INSERT INTO links VALUES(?,?,?,?)').run(link.id,link.revision,JSON.stringify(link),fingerprint);
+      return {id:link.id,revision:link.revision,fingerprint,created:true};
+    });
+  }
+
+  private correspondence(link:Link) {
+    const source=this.material(link.source.document,link.source.revision);
+    const target=this.material(link.target.document,link.target.revision);
+    return checkCorrespondence(link,source.doc,source.result,target.doc);
+  }
+
+  private linkReviewsFor(id:string) {
+    const rows=this.db.prepare('SELECT * FROM link_reviews WHERE link=? ORDER BY id').all(id) as unknown as LinkReviewRow[];
+    return rows.map(row=>{
+      const item=stored<LinkReview>(row.payload,row.fingerprint,'译审');
+      need(item.id===row.id&&item.link===row.link,'integrity-error','译审档案编号不一致',500);
+      return item;
+    });
+  }
+
+  private loadLinkReview(id:string) {
+    const row=this.db.prepare('SELECT * FROM link_reviews WHERE id=?').get(id) as unknown as LinkReviewRow|undefined;
+    need(row,'missing-review','缺少译审 '+id,404);
+    const item=stored<LinkReview>(row.payload,row.fingerprint,'译审');
+    need(item.id===row.id&&item.link===row.link,'integrity-error','译审档案编号不一致',500);
+    return item;
+  }
+
+  link(id:string,revision:number) {
+    const {link,fingerprint}=this.loadLink(id,revision);
+    const report=this.correspondence(link);
+    const reviews=this.linkReviewsFor(link.id).map(item=>({
+      id:item.id,group:item.group,action:item.action,note:item.note,
+      status:report.groups.some(group=>group.id===item.group&&group.basis===item.basis)?'applies':'stale',
+    }));
+    return {link,report,reviews,fingerprint};
+  }
+
+  linkHistory(document:unknown,after:number,limit:number) {
+    const id=key(document,'link');
+    const rows=this.db.prepare('SELECT * FROM links WHERE id=? AND revision>? ORDER BY revision LIMIT ?')
+      .all(id,after,limit+1) as unknown as LinkRow[];
+    const page=rows.slice(0,limit);
+    return {items:page.map(row=>{
+      const link=this.decodeLink(row);
+      return {id:link.id,revision:link.revision,parent:link.parent,
+        source:link.source,target:link.target,digest:row.fingerprint};
+    }),next:rows.length>limit?page.at(-1)!.revision:null};
+  }
+
+  linkSearch(id:string,revision:number,raw:unknown) {
+    const {link}=this.loadLink(id,revision);
+    const source=this.material(link.source.document,link.source.revision);
+    const target=this.material(link.target.document,link.target.revision);
+    return searchCorrespondence(link,source.doc,target.doc,raw);
+  }
+
+  putLinkReview(raw:unknown) {
+    const input=parseLinkReview(raw);
+    const fingerprint=digest(input);
+    return this.transact(()=>{
+      const latest=this.db.prepare('SELECT MAX(revision) AS revision FROM links WHERE id=?').get(input.link) as {revision:number|null};
+      need(latest.revision!==null,'missing-link','没有这份双语对应',404);
+      const report=this.correspondence(this.loadLink(input.link,latest.revision).link);
+      const group=report.groups.find(item=>item.id===input.group);
+      need(group,'missing-group','对应关系中没有这句组 '+input.group,404);
+      need(group.basis===input.basis,'stale-link-review','译审依据与当前对应关系不一致',409);
+      const previous=this.db.prepare('SELECT * FROM link_reviews WHERE id=?').get(input.id) as unknown as LinkReviewRow|undefined;
+      if(previous) {
+        this.loadLinkReview(input.id);
+        need(previous.fingerprint===fingerprint,'review-id-conflict','相同译审编号已有不同意见',409);
+        return {review:input,created:false,fingerprint};
+      }
+      this.db.prepare('INSERT INTO link_reviews VALUES(?,?,?,?)').run(input.id,input.link,JSON.stringify(input),fingerprint);
+      return {review:input,created:true,fingerprint};
+    });
+  }
+
   private build(manifest:Edition) {
     const reviews=new Map<string,Review[]>();
     for(const id of manifest.reviews) {
@@ -248,15 +389,55 @@ export class Repository {
       list.push(item);
       reviews.set(item.document,list);
     }
+    const linkData=manifest.links.map(ref=>{
+      const {link,fingerprint}=this.loadLink(ref.id,ref.revision);
+      const covered=(end:{document:string;revision:number})=>
+        manifest.documents.some(doc=>doc.id===end.document&&doc.revision===end.revision);
+      need(covered(link.source)&&covered(link.target),'link-scope',
+        '双语对应 '+ref.id+' 引用的文稿版本不在展册中',409);
+      return {link,fingerprint,report:this.correspondence(link)};
+    });
+    const translated=new Set<string>();
+    for(const {link} of linkData) {
+      need(!translated.has(link.target.document),'link-overlap','同一译稿在展册中只能对应一份原文',409);
+      translated.add(link.target.document);
+    }
+    const translationReviews=new Map<string,LinkReview>();
+    for(const id of manifest.translationReviews) {
+      const item=this.loadLinkReview(id);
+      const data=linkData.find(row=>row.link.id===item.link);
+      need(data,'review-scope','译审 '+id+' 与展册选定对应不一致',409);
+      const group=data.report.groups.find(row=>row.id===item.group);
+      need(group&&group.basis===item.basis,'stale-link-review','译审 '+id+' 依据的对应关系已更正',409);
+      const slot=item.link+'/'+item.group;
+      need(!translationReviews.has(slot),'review-conflict','同一展册不能使用互相冲突的译审',409);
+      translationReviews.set(slot,item);
+    }
     const entries:Evidence[]=[];
     const material=[];
+    const texts=new Map<string,Document>();
     for(const selected of manifest.documents) {
       const {doc,result,fingerprint,analysisDigest}=this.material(selected.id,selected.revision);
       entries.push(...formEvidence(doc,result,this.registryDigest,reviews.get(doc.id)));
       material.push({...selected,fingerprint,analysisDigest});
+      texts.set(selected.id+'/'+selected.revision,doc);
       need(entries.length<=limit,'edition-capacity','此展册断言数量超出本地上限',413);
     }
-    const inputDigest=digest({manifest,registry:this.registryDigest,material});
+    const effective=new Map(manifest.documents.map(row=>
+      [row.id+'/'+row.revision,texts.get(row.id+'/'+row.revision)!.lineage]));
+    for(const {link} of linkData) {
+      const sourceKey=link.source.document+'/'+link.source.revision;
+      const targetKey=link.target.document+'/'+link.target.revision;
+      const lineage=effective.get(sourceKey)!;
+      for(const entry of entries) {
+        if(entry.document+'/'+entry.revision!==targetKey) continue;
+        entry.translationOf=link.source.document;
+        entry.lineage=lineage;
+      }
+      effective.set(targetKey,lineage);
+    }
+    const inputDigest=digest({manifest,registry:this.registryDigest,material,
+      links:linkData.map(row=>({id:row.link.id,revision:row.link.revision,fingerprint:row.fingerprint}))});
     return {inputDigest,evidence:entries,evidenceDigest:digest(entries)};
   }
 
@@ -306,10 +487,13 @@ export class Repository {
   import(raw:unknown) {
     const work=bundle(raw);
     const order=materialOrder(work.documents).map(raw=>document(raw,this.registry));
+    const links=materialOrder(work.links).map(raw=>parseLink(raw));
     const reviews=work.reviews.map(review).sort((a,b)=>a.id.localeCompare(b.id,'en'));
     need(new Set(reviews.map(item=>item.id)).size===reviews.length,'duplicate-review','同一次导入中复核编号重复');
+    const translationReviews=work.translationReviews.map(parseLinkReview).sort((a,b)=>a.id.localeCompare(b.id,'en'));
+    need(new Set(translationReviews.map(item=>item.id)).size===translationReviews.length,'duplicate-review','同一次导入中译审编号重复');
     const manifest=edition(work.edition);
-    const source=digest({engine,order,reviews,manifest});
+    const source=digest({engine,order,links,reviews,translationReviews,manifest});
     return this.transact(()=>{
       const previous=this.db.prepare('SELECT * FROM imports WHERE id=?').get(work.id);
       if(previous) {
@@ -320,16 +504,33 @@ export class Repository {
         return {...result,created:false};
       }
       const included=order.map(raw=>this.putDocument(raw));
+      const includedLinks=links.map(raw=>this.putLink(raw));
       for(const review of reviews) this.putReview(review);
+      for(const item of translationReviews) this.putLinkReview(item);
       const editionResult=this.putEdition(manifest);
       const data=this.load(manifest.id);
       const result={id:work.id,edition:editionResult.id,
         inputDigest:data.inputDigest,evidenceDigest:data.evidenceDigest,
-        ...account(manifest,data.evidence,included)};
+        ...account(manifest,data.evidence,included),links:includedLinks};
       this.db.prepare('INSERT INTO imports VALUES(?,?,?,?)')
         .run(work.id,source,JSON.stringify(result),digest(result));
       return {...result,created:true};
     });
+  }
+
+  bilingual(name:string) {
+    const item=this.load(name);
+    const links=item.manifest.links.map(ref=>{
+      const {link,fingerprint}=this.loadLink(ref.id,ref.revision);
+      const report=this.correspondence(link);
+      const reviews=item.manifest.translationReviews.map(id=>this.loadLinkReview(id))
+        .filter(row=>row.link===link.id)
+        .map(row=>({id:row.id,group:row.group,action:row.action,note:row.note}));
+      return {id:link.id,revision:link.revision,fingerprint,
+        source:link.source,target:link.target,report,reviews};
+    });
+    const body={edition:name,evidenceDigest:item.evidenceDigest,links};
+    return {...body,digest:digest(body)};
   }
 
   triage(name:string,input:unknown) {

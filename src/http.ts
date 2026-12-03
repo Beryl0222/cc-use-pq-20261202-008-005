@@ -102,6 +102,18 @@ async function handle(repository:Repository,req:IncomingMessage,res:ServerRespon
       send(res,result.created?201:200,result);
       return;
     }
+    if(resource==='links') {
+      method(req,res,'POST');
+      const result=repository.putLink(await read(req));
+      send(res,result.created?201:200,result);
+      return;
+    }
+    if(resource==='translation-reviews') {
+      method(req,res,'POST');
+      const result=repository.putLinkReview(await read(req));
+      send(res,result.created?201:200,result);
+      return;
+    }
     if(resource==='reviews') {
       method(req,res,'POST');
       const result=repository.putReview(await read(req));
@@ -143,6 +155,25 @@ async function handle(repository:Repository,req:IncomingMessage,res:ServerRespon
       return;
     }
   }
+  if(resource==='links'&&segments.length===2&&id) {
+    method(req,res,'GET');
+    parameters(query,['after','limit']);
+    send(res,200,repository.linkHistory(named(id,'link'),digits(query.get('after'),'after',0,10000,0),
+      digits(query.get('limit'),'limit',1,100,20)));
+    return;
+  }
+  if(resource==='links'&&segments.length===3&&id) {
+    method(req,res,'GET');
+    parameters(query,[]);
+    send(res,200,repository.link(named(id,'link'),digits(action,'revision',1,10000)));
+    return;
+  }
+  if(resource==='links'&&segments.length===4&&id&&segments[3]==='search') {
+    method(req,res,'POST');
+    parameters(query,[]);
+    send(res,200,repository.linkSearch(named(id,'link'),digits(action,'revision',1,10000),await read(req)));
+    return;
+  }
   if(resource==='editions'&&segments.length===2&&id) {
     method(req,res,'GET');
     parameters(query,[]);
@@ -151,10 +182,11 @@ async function handle(repository:Repository,req:IncomingMessage,res:ServerRespon
   }
   if(resource==='editions'&&segments.length===3&&id) {
     const name=named(id,'edition');
-    if(action==='replay'||action==='conflicts') {
+    if(action==='replay'||action==='conflicts'||action==='bilingual') {
       method(req,res,'GET');
       parameters(query,[]);
-      send(res,200,action==='replay'?repository.replay(name):repository.contradictions(name));
+      send(res,200,action==='bilingual'?repository.bilingual(name):
+        action==='replay'?repository.replay(name):repository.contradictions(name));
       return;
     }
     if(action==='timeline') {

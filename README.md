@@ -23,6 +23,14 @@ HTTP 服务仅监听回环地址，面向同一办公机上的受信操作者。
 - 文稿与证据坐标是 JavaScript 的 UTF-16 单元偏移，左闭右开。可查到原字形。表情或扩展汉字的代理对不可拆开；查找中的整片匹配 Unicode 字素规范化后会还原完整字素，不会把连字或合成字符切一半。
 - 词表中人物有 `id,label,years,labels`，每个称谓声明适用年份。谓词有 `id,forms`。系统对匹配影子使用 NFKC 和小写，优先最长的合法词形。相同词形若可指多人，先根据年代排除不可能的候选，余下多位时返回候选。
 
+## 双语对应
+
+登记双语对应时传入 `id,revision,parent,source,target,alignments,appellations,supplements`。source 与 target 分别指向已登记的原文与译稿版本，对应版本沿 parent 紧邻累进，译者的一次更正产生一个新版本。每个对齐句组给出两侧各一到多个坐标段：同一件原话跨两句、一句译文合译两段都放进同一组，组与组在同一侧不得重叠。appellations 把译稿中的称谓段配对到原文称谓段，supplements 标记译者补充在译稿中的位置，补充不得与已对齐译段重叠。工作台不做字面最相似的自动配对，两侧未被对齐覆盖且含文字的范围在 unmatched 中保留原文。
+
+语义检查逐项对比否定、假设、疑问与传闻来源：本句两侧俱在为 `kept`；原句有而本组译文没有、但出现在其他句组译文中为 `moved` 并给出落点句组；任何译句都没有为 `lost`；译文有而任何原句都没有为 `added`，落在已声明补充内的为 `supplement`。发话层级另作检查：原文处于引语或传闻层而译文全稿没有引号、转述或传闻标记为 `flattened`，层级标记只出现在其他句组为 `moved`，译文凭空分出层级为 `added-layer`。称谓配对只呈现原文提及的归属状态：原文身份未定时译名标记 `unverified`，不据译名改定人物。检查结果逐项列清两侧原文范围并附指纹。
+
+译审按句组登记 `accept` 或 `flag`，依据指纹随句组两侧原文、标记与分类变化，与坐标平移无关。译者更正后，只有依据不再匹配的译审作废，其余译审在新展册中继续有效。展册用 `links` 固定对应版本、用 `translationReviews` 固定译审；展册内译稿证据并入原文来源组，不再是独立见证，反证核对也不会把译稿当成另一份材料。译稿只剩一部分时仍可按确切词句检索对应两侧。
+
 ## 解释与查找
 
 支持中文引号、直角引号及尖双引号。段内标记只作用于准确匹配的引语。访客来信与情景脚本内部的套引仍按外层文体查阅。未闭合的引号有诊断。第一人称依赖当前话语中的明确信号，第三人称在同一作用域内找最近一组称谓。句中连接词、古文省略和不在词表的表达可能需要补标。数字年、中文年、到至区间和以可信上下文为基准的相对年支持检索。相对年份在当前话语片段独立累进。世界类型、肯定、否定、假设和疑问分开保留。
@@ -36,8 +44,11 @@ HTTP 服务仅监听回环地址，面向同一办公机上的受信操作者。
 - `GET /health`、`GET /registry` 查看服务与词表版本。
 - `POST /documents` 保存文稿。 `GET /documents/{id}` 分页列版本，`GET /documents/{id}/{revision}` 查看原文与证据。
 - `POST /documents/{id}/{revision}/window` 使用 `start,end` 查看原文窗口。 `GET /documents/{id}/{revision}/audit` 检查段落的引语、时间与人物警告。
-- `POST /reviews` 按原文依据登记复核。 `POST /editions` 传入 `id,documents,reviews` 固定展册。
-- `POST /bundles` 用 `id,documents,reviews,edition` 原子导入。重复使用同一编号与内容返回相同回执。
+- `POST /links` 保存双语对应。 `GET /links/{id}` 分页列版本，`GET /links/{id}/{revision}` 查看对应、语义检查与译审状态。
+- `POST /links/{id}/{revision}/search` 用 `phrase` 在对应两侧查找确切词句及其句组。
+- `POST /translation-reviews` 按句组依据登记译审。 `GET /editions/{id}/bilingual` 查看展册封存的对应、分歧与译审。
+- `POST /reviews` 按原文依据登记复核。 `POST /editions` 传入 `id,documents,reviews,links,translationReviews` 固定展册。
+- `POST /bundles` 用 `id,documents,reviews,links,translationReviews,edition` 原子导入。重复使用同一编号与内容返回相同回执。
 - `GET /editions/{id}` 查看展册。 `GET /editions/{id}/replay` 复算并校验。 `GET /editions/{id}/conflicts` 查看独立材料中的反证。
 - `POST /editions/{id}/search` 检索。 `POST /editions/{id}/concordance` 按源对读。 `GET /editions/{id}/timeline` 按 `person,verb,from,to` 查询。
 - `POST /editions/{id}/triage` 复核待办，可选择 `reason,includeAccepted,limit,cursor`。游标绑定封存展册和筛选条件。

@@ -14,17 +14,21 @@ export interface DocumentReceipt {
 export interface BundleDraft {
   id:string;
   documents:unknown[];
+  links:unknown[];
   reviews:unknown[];
+  translationReviews:unknown[];
   edition:unknown;
 }
 
 export function bundle(raw:unknown):BundleDraft {
   const data=object(raw,'bundle');
-  fields(data,['id','documents','reviews','edition'],'bundle');
+  fields(data,['id','documents','reviews','links','translationReviews','edition'],'bundle');
   return {
     id:key(data.id,'bundle.id'),
     documents:list(data.documents,'bundle.documents',1,50,(x,f)=>object(x,f)),
+    links:list(data.links??[],'bundle.links',0,50,(x,f)=>object(x,f)),
     reviews:list(data.reviews??[],'bundle.reviews',0,1000,(x,f)=>object(x,f)),
+    translationReviews:list(data.translationReviews??[],'bundle.translationReviews',0,1000,(x,f)=>object(x,f)),
     edition:object(data.edition,'bundle.edition'),
   };
 }
